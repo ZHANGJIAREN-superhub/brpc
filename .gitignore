@@ -1,0 +1,16 @@
+# ---- 上游源码（按 README 记录的 commit 自行 clone，见 README §7）----
+/brpc-src/
+
+# ---- 构建产物与运行日志 ----
+/build-qnx/
+/build-linux/
+/build/
+
+# ---- 提交用的打包产物 ----
+/dist/
+
+# ---- 系统与编辑器 ----
+.DS_Store
+Thumbs.db
+*.swp
+*~

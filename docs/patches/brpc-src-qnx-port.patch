@@ -1,0 +1,278 @@
+diff --git a/src/bthread/context.cpp b/src/bthread/context.cpp
+index 467445c..32ec6ba 100644
+--- a/src/bthread/context.cpp
++++ b/src/bthread/context.cpp
+@@ -425,6 +425,99 @@ __asm (
+ 
+ #endif
+ 
++#if defined(BTHREAD_CONTEXT_PLATFORM_qnx_x86_64) && defined(BTHREAD_CONTEXT_COMPILER_gcc)
++// QNX x86_64 遵循 System V AMD64 ABI，与 Linux x86_64 寄存器/栈约定一致，
++// 直接复用 Linux x86_64 的上下文切换实现。符号名无前导下划线（ELF）。
++__asm (
++".text\n"
++".globl bthread_jump_fcontext\n"
++".type bthread_jump_fcontext,@function\n"
++".align 16\n"
++"bthread_jump_fcontext:\n"
++"    pushq  %rbp  \n"
++"    pushq  %rbx  \n"
++"    pushq  %r15  \n"
++"    pushq  %r14  \n"
++"    pushq  %r13  \n"
++"    pushq  %r12  \n"
++"    leaq  -0xa8(%rsp), %rsp\n"
++"    movups %xmm6,  0x00(%rsp)\n"
++"    movups %xmm7,  0x10(%rsp)\n"
++"    movups %xmm8,  0x20(%rsp)\n"
++"    movups %xmm9,  0x30(%rsp)\n"
++"    movups %xmm10, 0x40(%rsp)\n"
++"    movups %xmm11, 0x50(%rsp)\n"
++"    movups %xmm12, 0x60(%rsp)\n"
++"    movups %xmm13, 0x70(%rsp)\n"
++"    movups %xmm14, 0x80(%rsp)\n"
++"    movups %xmm15, 0x90(%rsp)\n"
++"    cmp  $0, %rcx\n"
++"    je  1f\n"
++"    stmxcsr  0xa0(%rsp)\n"
++"    fnstcw   0xa4(%rsp)\n"
++"1:\n"
++"    movq  %rsp, (%rdi)\n"
++"    movq  %rsi, %rsp\n"
++"    movups 0x00(%rsp), %xmm6\n"
++"    movups 0x10(%rsp), %xmm7\n"
++"    movups 0x20(%rsp), %xmm8\n"
++"    movups 0x30(%rsp), %xmm9\n"
++"    movups 0x40(%rsp), %xmm10\n"
++"    movups 0x50(%rsp), %xmm11\n"
++"    movups 0x60(%rsp), %xmm12\n"
++"    movups 0x70(%rsp), %xmm13\n"
++"    movups 0x80(%rsp), %xmm14\n"
++"    movups 0x90(%rsp), %xmm15\n"
++"    cmp  $0, %rcx\n"
++"    je  2f\n"
++"    ldmxcsr  0xa0(%rsp)\n"
++"    fldcw    0xa4(%rsp)\n"
++"2:\n"
++"    leaq  0xa8(%rsp), %rsp\n"
++"    popq  %r12  \n"
++"    popq  %r13  \n"
++"    popq  %r14  \n"
++"    popq  %r15  \n"
++"    popq  %rbx  \n"
++"    popq  %rbp  \n"
++"    popq  %r8\n"
++"    movq  %rdx, %rax\n"
++"    movq  %rdx, %rdi\n"
++"    jmp  *%r8\n"
++".size bthread_jump_fcontext,.-bthread_jump_fcontext\n"
++".section .note.GNU-stack,\"\",%progbits\n"
++".previous\n"
++);
++
++#endif
++
++#if defined(BTHREAD_CONTEXT_PLATFORM_qnx_x86_64) && defined(BTHREAD_CONTEXT_COMPILER_gcc)
++__asm (
++".text\n"
++".globl bthread_make_fcontext\n"
++".type bthread_make_fcontext,@function\n"
++".align 16\n"
++"bthread_make_fcontext:\n"
++"    movq  %rdi, %rax\n"
++"    andq  $-16, %rax\n"
++"    leaq  -0xe8(%rax), %rax\n"
++"    movq  %rdx, 0xd8(%rax)\n"
++"    stmxcsr  0xa0(%rax)\n"
++"    fnstcw   0xa4(%rax)\n"
++"    leaq  finish(%rip), %rcx\n"
++"    movq  %rcx, 0xe0(%rax)\n"
++"    ret \n"
++"finish:\n"
++"    xorq  %rdi, %rdi\n"
++"    call  _exit@PLT\n"
++"    hlt\n"
++".size bthread_make_fcontext,.-bthread_make_fcontext\n"
++".section .note.GNU-stack,\"\",%progbits\n"
++".previous\n"
++);
++
++#endif
++
+ #if defined(BTHREAD_CONTEXT_PLATFORM_apple_x86_64) && defined(BTHREAD_CONTEXT_COMPILER_gcc)
+ __asm (
+ ".text\n"
+diff --git a/src/bthread/context.h b/src/bthread/context.h
+index 149c767..d7c2b4e 100644
+--- a/src/bthread/context.h
++++ b/src/bthread/context.h
+@@ -69,6 +69,12 @@
+ 	    #define BTHREAD_CONTEXT_PLATFORM_apple_arm64
+ 	    #define BTHREAD_CONTEXT_CALL_CONVENTION
+     #endif
++
++  #elif defined(__QNXNTO__)
++	#if defined(__x86_64__)
++	    #define BTHREAD_CONTEXT_PLATFORM_qnx_x86_64
++	    #define BTHREAD_CONTEXT_CALL_CONVENTION
++	#endif
+   #endif
+ 
+ #endif
+diff --git a/src/bthread/errno.cpp b/src/bthread/errno.cpp
+index 7f5e2ca..fd2b01c 100644
+--- a/src/bthread/errno.cpp
++++ b/src/bthread/errno.cpp
+@@ -42,6 +42,17 @@ extern int * __error(void);
+ int *bthread_errno_location() {
+     return __error();
+ }
++
++#elif defined(OS_QNX)
++
++// QNX 移植：QNX 没有 glibc 的 __errno_location()，但有 __get_errno_ptr()。
++// 注意不能写 `return &errno;`：bthread/errno.h 把 errno 重定义成
++// `*bthread_errno_location()`，会变成自我递归。
++extern int *__get_errno_ptr(void) __attribute__((__const__));
++
++int *bthread_errno_location() {
++    return __get_errno_ptr();
++}
+ #endif
+ 
+ }  // extern "C"
+diff --git a/src/bthread/mutex.cpp b/src/bthread/mutex.cpp
+index 3cd7334..b74a951 100644
+--- a/src/bthread/mutex.cpp
++++ b/src/bthread/mutex.cpp
+@@ -23,6 +23,7 @@
+ #include <pthread.h>
+ #include <dlfcn.h>                               // dlsym
+ #include <fcntl.h>                               // O_RDONLY
++#include <cmath>                                 // ceil（QNX/Linux 的传递包含不同，需显式包含）
+ #include "butil/atomicops.h"
+ #include "bvar/bvar.h"
+ #include "bvar/collector.h"
+diff --git a/src/bthread/sys_futex.cpp b/src/bthread/sys_futex.cpp
+index b6ebdd6..540dea2 100644
+--- a/src/bthread/sys_futex.cpp
++++ b/src/bthread/sys_futex.cpp
+@@ -26,7 +26,7 @@
+ #include <pthread.h>
+ #include <unordered_map>
+ 
+-#if defined(OS_MACOSX)
++#if defined(OS_MACOSX) || defined(OS_QNX)
+ 
+ namespace bthread {
+ 
+diff --git a/src/bthread/sys_futex.h b/src/bthread/sys_futex.h
+index b19c7ed..40026a2 100644
+--- a/src/bthread/sys_futex.h
++++ b/src/bthread/sys_futex.h
+@@ -53,8 +53,10 @@ inline int futex_requeue_private(void* addr1, int nwake, void* addr2) {
+ 
+ }  // namespace bthread
+ 
+-#elif defined(OS_MACOSX)
++#elif defined(OS_MACOSX) || defined(OS_QNX)
+ 
++// QNX 无公开 futex 系统调用，与 macOS 一样用 pthread 原语在用户态模拟，
++// 实现见 sys_futex.cpp（SimuFutex）。
+ namespace bthread {
+ 
+ int futex_wait_private(void* addr1, int expected, const timespec* timeout);
+diff --git a/src/bthread/task_control.cpp b/src/bthread/task_control.cpp
+index c409c9b..cf3bfbc 100644
+--- a/src/bthread/task_control.cpp
++++ b/src/bthread/task_control.cpp
+@@ -29,6 +29,8 @@
+ #include "butil/logging.h"
+ #include "butil/threading/platform_thread.h"
+ #include "butil/third_party/murmurhash3/murmurhash3.h"
++#include "butil/string_splitter.h"        // butil::StringSplitter（QNX 移植补充：
++                                          // 上游此处依赖隐式包含，单独编译时缺失）
+ #include "bthread/sys_futex.h"            // futex_wake_private
+ #include "bthread/interrupt_pthread.h"
+ #include "bthread/processor.h"            // cpu_relax
+diff --git a/src/bthread/task_group.cpp b/src/bthread/task_group.cpp
+index dbeee4e..341b5b7 100644
+--- a/src/bthread/task_group.cpp
++++ b/src/bthread/task_group.cpp
+@@ -178,7 +178,9 @@ void TaskGroup::run_main_task() {
+         }
+         if (FLAGS_show_per_worker_usage_in_vars && !usage_bvar) {
+             char name[32];
+-#if defined(OS_MACOSX)
++#if defined(OS_MACOSX) || defined(OS_QNX)
++            // QNX 移植：QNX 没有 syscall(SYS_gettid)，用 pthread_self() 作为
++            // 数值型线程 ID（butil/compat.h 的 pthread_numeric_id 已封装）。
+             snprintf(name, sizeof(name), "bthread_worker_usage_%" PRIu64,
+                      pthread_numeric_id());
+ #else
+diff --git a/src/butil/compat.h b/src/butil/compat.h
+index d75e163..68a122b 100644
+--- a/src/butil/compat.h
++++ b/src/butil/compat.h
+@@ -62,6 +62,16 @@ inline int pthread_spin_unlock(pthread_spinlock_t *__lock) {
+ 
+ __END_DECLS
+ 
++#elif defined(OS_QNX)
++
++// QNX 分支（移植新增）：
++//   1. QNX 的 <pthread.h> 原生提供 pthread_spinlock_t 及其 5 个操作函数，
++//      不需要像 macOS 那样用 dispatch_semaphore 模拟；
++//   2. QNX 没有 epoll。本期移植范围是 bthread 核心调度、不含 IO 事件循环，
++//      因此这里不引入任何"epoll-like"头文件即可。
++//   若后续要移植 EventDispatcher，应在此处 include QNX 的 <sys/iofunc.h> /
++//   <sys/dispatch.h> 并实现自己的事件轮询。
++
+ #elif defined(OS_LINUX)
+ 
+ #include <sys/epoll.h>
+diff --git a/src/butil/errno.cpp b/src/butil/errno.cpp
+index 8afcf20..ad0ddab 100644
+--- a/src/butil/errno.cpp
++++ b/src/butil/errno.cpp
+@@ -54,7 +54,9 @@ int DescribeCustomizedErrno(
+             return -1;
+         }
+     } else {
+-#if defined(OS_MACOSX)
++#if defined(OS_MACOSX) || defined(OS_QNX)
++        // QNX 移植：QNX 的 strerror_r 与 macOS 一样是 POSIX/XSI 版本（返回 int），
++        // 而 glibc 是 GNU 版本（返回 char*），故与 macOS 共用同一分支。
+         const int rc = strerror_r(error_code, tls_error_buf(), ERROR_BUFSIZE);
+         if (rc != EINVAL)
+ #else
+@@ -81,7 +83,7 @@ const char* berror(int error_code) {
+         if (s) {
+             return s;
+         }
+-#if defined(OS_MACOSX)
++#if defined(OS_MACOSX) || defined(OS_QNX)
+         const int rc = strerror_r(error_code, butil::tls_error_buf(), butil::ERROR_BUFSIZE);
+         if (rc == 0 || rc == ERANGE/*bufsize is not long enough*/) {
+             return butil::tls_error_buf();
+diff --git a/src/butil/synchronization/lock.h b/src/butil/synchronization/lock.h
+index eb5f982..e81144e 100644
+--- a/src/butil/synchronization/lock.h
++++ b/src/butil/synchronization/lock.h
+@@ -23,11 +23,14 @@
+ #include <windows.h>
+ #elif defined(OS_POSIX)
+ #include <pthread.h>
+-#if defined(OS_LINUX) && defined(__USE_XOPEN2K)
++#if (defined(OS_LINUX) && defined(__USE_XOPEN2K)) || defined(OS_QNX)
++// QNX 移植：QNX 的 <pthread.h> 原生提供 pthread_mutex_timedlock（POSIX XSI），
++// 因此与 Linux 走同一分支；否则 bthread/mutex.cpp 里 FastPthreadMutex::timed_lock
++// 的声明会被 #if 掉，而调用点没有对应的条件编译，导致编译失败。
+ #define HAS_PTHREAD_MUTEX_TIMEDLOCK 1
+ #else
+ #define HAS_PTHREAD_MUTEX_TIMEDLOCK 0
+-#endif // OS_LINUX __USE_XOPEN2K
++#endif // (OS_LINUX && __USE_XOPEN2K) || OS_QNX
+ #endif // OS_POSIX
+ 
+ #include "butil/base_export.h"
