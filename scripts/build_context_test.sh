@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
-# 交叉编译 Phase 1 上下文切换测试（QNX x86_64）
-# 用法: bash scripts/build_context_test.sh
+# Cross-compile the Phase 1 context-switching test (QNX x86_64).
+# Usage: bash scripts/build_context_test.sh
 set -euo pipefail
 
-ROOT=/mnt/d/task/brpc
+# Repo root = parent of this script's directory (works from any cwd).
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SRC="$ROOT/brpc-src/src"
+if [ ! -f "$SRC/bthread/context.cpp" ]; then
+    echo "ERROR: $ROOT/brpc-src not found or incomplete." >&2
+    echo "       Run: bash scripts/prepare_upstream.sh" >&2
+    exit 1
+fi
 BUILD="$ROOT/build-qnx"
 mkdir -p "$BUILD"
 
@@ -11,14 +18,14 @@ mkdir -p "$BUILD"
 source "$HOME/qnx800/qnxsdp-env.sh" >/dev/null 2>&1 || true
 
 if ! command -v q++ >/dev/null 2>&1; then
-    echo "ERROR: q++ 未找到，请确认 ~/qnx800/qnxsdp-env.sh 存在" >&2
+    echo "ERROR: q++ not found. Is QNX SDP 8.0 installed at ~/qnx800?" >&2
     exit 1
 fi
 
 q++ -O2 -std=c++11 -fno-exceptions -fno-rtti \
-    -I "$ROOT/brpc-src/src" \
+    -I "$SRC" \
     "$ROOT/tests/context_smoke.cpp" \
-    "$ROOT/brpc-src/src/bthread/context.cpp" \
+    "$SRC/bthread/context.cpp" \
     -o "$BUILD/context_smoke"
 
 echo "--- build ok ---"

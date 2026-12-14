@@ -1,19 +1,28 @@
 #!/usr/bin/env bash
-# 交叉编译 Phase 2 调度核心冒烟测试（QNX x86_64）
+# Cross-compile the bthread core smoke tests for QNX x86_64 (Phase 2+).
 #
-# 与 Phase 1 的区别：从"只编 2 个文件"变成"编 bthread 核心 + 最小 butil 子集"，
-# 因此这里显式列出源文件（而不是通配），保证"实际参与编译的文件集"是可读、可审计的：
-#   - 不编 IO 相关：fd.cpp / execution_queue.cpp
-#   - 不编 brpc 层：任何 src/brpc 下的文件
+# What changed vs. Phase 1 ("compile 2 files only"): this builds the full
+# bthread core + the minimal butil subset, so the source list is explicit
+# (not globbed) to keep the "set of files that actually get compiled"
+# readable and auditable:
+#   - no IO-related files: fd.cpp / execution_queue.cpp
+#   - no brpc layer: anything under src/brpc
 #
-# 用法: bash scripts/build_bthread_core.sh
+# Usage: bash scripts/build_bthread_core.sh
 set -euo pipefail
 
-ROOT=/mnt/d/task/brpc
+# Repo root = parent of this script's directory (works from any cwd).
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SRC="$ROOT/brpc-src/src"
-DEPS="$ROOT/qnx-deps/include"      # 垫片：butil/config.h + gflags + bvar + iobuf 等
-# QNX 专属垫片（如 sys/syscall.h：QNX 没这个头；Linux 基线必须用真实的头，
-# 否则会盖掉 SYS_futex/SYS_gettid，所以单独放一个目录，只在 QNX 构建里 -I）。
+if [ ! -f "$SRC/bthread/bthread.cpp" ]; then
+    echo "ERROR: $ROOT/brpc-src not found or incomplete." >&2
+    echo "       Run: bash scripts/prepare_upstream.sh" >&2
+    exit 1
+fi
+DEPS="$ROOT/qnx-deps/include"      # shims: butil/config.h + gflags + bvar + iobuf ...
+# QNX-only shims (e.g. sys/syscall.h: QNX lacks this header; the Linux baseline
+# must use the real one, otherwise SYS_futex/SYS_gettid get shadowed, so these
+# live in a separate dir that only the QNX build adds with -I).
 DEPS_QNX="$ROOT/qnx-deps/include-qnx"
 BUILD="$ROOT/build-qnx"
 OBJ="$BUILD/obj"
@@ -23,12 +32,12 @@ mkdir -p "$OBJ"
 source "$HOME/qnx800/qnxsdp-env.sh" >/dev/null 2>&1 || true
 
 if ! command -v q++ >/dev/null 2>&1; then
-    echo "ERROR: q++ 未找到，请确认 ~/qnx800/qnxsdp-env.sh 存在" >&2
+    echo "ERROR: q++ not found. Is QNX SDP 8.0 installed at ~/qnx800?" >&2
     exit 1
 fi
 
 # ---------------------------------------------------------------------------
-# bthread 核心（调度 + 上下文 + futex 模拟 + butex + 定时器）
+# bthread core (scheduler + context switching + futex emulation + butex + timers)
 # ---------------------------------------------------------------------------
 BTHREAD_SRCS=(
     "$SRC/bthread/context.cpp"
@@ -43,20 +52,22 @@ BTHREAD_SRCS=(
     "$SRC/bthread/countdown_event.cpp"
     "$SRC/bthread/errno.cpp"
     "$SRC/bthread/interrupt_pthread.cpp"
-    # 同步原语（Phase 3）：bthread_mutex_* / bthread_cond_*
-    #   mutex.cpp 内嵌的"锁竞争采样分析器"依赖 bvar::Collector / IOBuf / FilePath，
-    #   这些在 QNX 上用 qnx-deps/include 下的垫片桩掉（采样永不开启），
-    #   因此 bthread_mutex_* 的加锁/解锁语义与上游完全一致。
+    # Synchronization primitives (Phase 3): bthread_mutex_* / bthread_cond_*
+    #   The "lock contention sampling analyzer" embedded in mutex.cpp depends
+    #   on bvar::Collector / IOBuf / FilePath; on QNX these are stubbed out via
+    #   qnx-deps/include shims (sampling never turns on), so the
+    #   bthread_mutex_* lock/unlock semantics stay identical to upstream.
     "$SRC/bthread/mutex.cpp"
     "$SRC/bthread/condition_variable.cpp"
-    # 定时器线程：butex.cpp 在"带超时的等待"路径上直接引用 TimerThread
-    # （bthread::get_global_timer_thread / TimerThread::unschedule），
-    # 因此虽然定时器属于 Phase 4，这里必须提前编入，否则链接失败。
+    # Timer thread: butex.cpp references TimerThread directly on the
+    # "timed wait" path (bthread::get_global_timer_thread /
+    # TimerThread::unschedule), so although timers are Phase 4 material,
+    # this file must be compiled in here or the link fails.
     "$SRC/bthread/timer_thread.cpp"
 )
 
 # ---------------------------------------------------------------------------
-# butil 最小子集（bthread 真正引用到的部分）
+# Minimal butil subset (the parts bthread actually references)
 # ---------------------------------------------------------------------------
 BUTIL_SRCS=(
     "$SRC/butil/logging.cc"
@@ -99,22 +110,23 @@ BUTIL_SRCS=(
     "$SRC/butil/third_party/murmurhash3/murmurhash3.cpp"
 )
 
-# 纯 C 源文件：必须用 qcc（C 前端）单独编译。
-#   dynamic_annotations.c 里有 `#ifdef __cplusplus #error`，而 q++ 会把 .c 当 C++ 编；
-#   superfasthash.c 是纯 C 实现（hash 计算用）。
+# Plain C sources: must be compiled with qcc (the C frontend).
+#   dynamic_annotations.c contains `#ifdef __cplusplus #error`, and q++
+#   compiles .c as C++;
+#   superfasthash.c is a pure C implementation (used for hashing).
 C_SRCS=(
     "$SRC/butil/third_party/dynamic_annotations/dynamic_annotations.c"
     "$SRC/butil/third_party/superfasthash/superfasthash.c"
 )
 
 # ---------------------------------------------------------------------------
-# QNX 移植补丁源文件（不在上游源码树里）
-#   bthread_qnx_shims.cpp         : FastPthreadMutex::lock/unlock、
-#                                   CheckBthreadScheSafety、stop_and_join_epoll_threads
-#   butil_platform_thread_qnx.cpp : PlatformThread::SetName/SetThreadPriority、TerminateOnThread
+# QNX port source files (not part of the upstream tree)
+#   bthread_qnx_shims.cpp         : FastPthreadMutex::lock/unlock,
+#                                   CheckBthreadScheSafety, stop_and_join_epoll_threads
+#   butil_platform_thread_qnx.cpp : PlatformThread::SetName/SetThreadPriority, TerminateOnThread
 #   butil_misc_qnx.cpp            : my_hostname()
-#   butil_stack_trace_qnx.cpp     : debug::StackTrace / BreakDebugger（基于 QNX backtrace()）
-# 详见各自的文件头注释。
+#   butil_stack_trace_qnx.cpp     : debug::StackTrace / BreakDebugger (QNX backtrace()-based)
+#  See the file-header comments in each file.
 # ---------------------------------------------------------------------------
 PORT_SRCS=(
     "$ROOT/qnx-deps/src/bthread_qnx_shims.cpp"
@@ -124,45 +136,54 @@ PORT_SRCS=(
 )
 
 # ---------------------------------------------------------------------------
-# 编译选项（所有 TU 共用）
-#   -std=gnu++14 : (1) gnu 模式：严格 ANSI 模式（-std=c++11）会定义 __STRICT_ANSI__，
-#                      QNX 的 <time.h>/<pthread.h> 据此隐藏 clock_gettime /
-#                      CLOCK_MONOTONIC / pthread_spinlock_t 等声明，导致编译失败；
-#                  (2) C++14：brpc 的 CMakeLists 里 BRPC_CXX_STANDARD 默认 14。
-#   -I $DEPS     : 必须放在 -I $SRC 之前，让垫片（gflags/bvar/syscall）优先命中。
+# Compile flags (shared by all TUs)
+#   -std=gnu++14 : (1) gnu mode: strict ANSI (-std=c++11) defines __STRICT_ANSI__,
+#                      under which QNX <time.h>/<pthread.h> hide clock_gettime /
+#                      CLOCK_MONOTONIC / pthread_spinlock_t declarations and the
+#                      build fails;
+#                  (2) C++14: brpc's CMakeLists defaults BRPC_CXX_STANDARD to 14.
+#   -I $DEPS     : must come before -I $SRC so the shims (gflags/bvar/syscall)
+#                  are found first.
 # ---------------------------------------------------------------------------
-#   -DQNX_HAVE_BTHREAD_MUTEX : 告诉 qnx-deps/src/bthread_qnx_shims.cpp "mutex.cpp 已编入"，
-#                      让它不要再提供 FastPthreadMutex::lock/unlock 与
-#                      CheckBthreadScheSafety（否则重复定义）。
-#   -DNO_PTHREAD_MUTEX_HOOK : 禁止 mutex.cpp 覆盖全局 pthread_mutex_lock/unlock。
-#                      必须定义！否则 init_sys_mutex_lock() 里的 #if 只认
-#                      OS_LINUX / OS_MACOSX，QNX 下 sys_pthread_mutex_lock 会一直
-#                      指向 first_sys_pthread_mutex_lock，形成自我递归，
-#                      表现为 "启动即 segmentation violation"
-#                      （本程序第一次 pthread_mutex_lock 就会爆栈）。
-#                      代价：用户代码里的 pthread_mutex_* 不会被 bthread 感知，
-#                      本期（不含 IO/阻塞型 pthread 调用）无影响，Phase 5 再评估。
+#   -DQNX_HAVE_BTHREAD_MUTEX : tells qnx-deps/src/bthread_qnx_shims.cpp that
+#                      mutex.cpp is compiled in, so it must not provide
+#                      FastPthreadMutex::lock/unlock and
+#                      CheckBthreadScheSafety (otherwise: duplicate definitions).
+#   -DNO_PTHREAD_MUTEX_HOOK  : stops mutex.cpp from overriding the global
+#                      pthread_mutex_lock/unlock. Must be defined! Otherwise
+#                      the #if in init_sys_mutex_lock() only recognizes
+#                      OS_LINUX / OS_MACOSX, so on QNX sys_pthread_mutex_lock
+#                      keeps pointing at first_sys_pthread_mutex_lock and
+#                      recurses into itself — visible as "segmentation
+#                      violation at startup" (the very first
+#                      pthread_mutex_lock blows the stack).
+#                      Cost: pthread_mutex_* in user code is not seen by
+#                      bthread; irrelevant for this milestone (no IO /
+#                      blocking pthread calls included).
 CXXFLAGS=(-O2 -std=gnu++14 -g -DQNX_HAVE_BTHREAD_MUTEX -DNO_PTHREAD_MUTEX_HOOK -I "$DEPS_QNX" -I "$DEPS" -I "$SRC")
 CFLAGS=(-O2 -std=gnu11 -g -I "$SRC")
 
 # ---------------------------------------------------------------------------
-# 逐个编译成 .o 再链接。
-# 不能把所有源文件一次性交给 q++：不同目录下同名的文件（bthread/errno.cpp 与
-# butil/errno.cpp）在 q++ 的临时目录里都会变成 errno.o，互相覆盖，
-# 表现为莫名其妙的 "undefined reference / multiple definition"。
+# Compile each file to a .o, then link.
+# All sources cannot be handed to q++ in one go: same-named files in different
+# directories (bthread/errno.cpp and butil/errno.cpp) all become errno.o in
+# q++'s temp dir and overwrite each other — surfacing as baffling
+# "undefined reference / multiple definition" errors.
 # ---------------------------------------------------------------------------
 OBJS=()
 idx=0
 for f in "${BTHREAD_SRCS[@]}" "${BUTIL_SRCS[@]}" "${PORT_SRCS[@]}"; do
-    # butil 里既有 .cc 也有 .cpp，统一按扩展名去掉后缀；再拼序号保证唯一
+    # butil mixes .cc and .cpp; strip the extension by pattern, then add the
+    # index to guarantee uniqueness
     obj="$OBJ/$(basename "$f" | sed -E 's/\.(cpp|cc|c)$//')_$idx.o"
     q++ "${CXXFLAGS[@]}" -c "$f" -o "$obj"
     OBJS+=("$obj")
     idx=$((idx + 1))
 done
 
-# 纯 C 源文件：dynamic_annotations.c 里 `#ifdef __cplusplus #error` 会拒绝 C++ 前端，
-# 而 q++ 会把 .c 当 C++ 编，所以必须用 qcc 单独编。
+# Plain C sources: dynamic_annotations.c rejects the C++ frontend via
+# `#ifdef __cplusplus #error`, and q++ compiles .c as C++, so these must be
+# compiled separately with qcc.
 for f in "${C_SRCS[@]}"; do
     obj="$OBJ/$(basename "$f" | sed -E 's/\.(cpp|cc|c)$//')_$idx.o"
     qcc "${CFLAGS[@]}" -c "$f" -o "$obj"
@@ -170,11 +191,11 @@ for f in "${C_SRCS[@]}"; do
     idx=$((idx + 1))
 done
 
-# 所有测试程序共用同一批 .o，只有 main 文件不同。
-#   bthread_core_smoke       : Phase 2 —— 调度核心
-#   bthread_mutex_cond_smoke : Phase 3 —— 同步原语
-#   bthread_timer_smoke      : Phase 4 —— 定时器 / usleep
-#   bthread_stress           : Phase 5 —— 压力/混合负载
+# All test binaries share the same .o set; only the main file differs.
+#   bthread_core_smoke       : Phase 2 — scheduler core
+#   bthread_mutex_cond_smoke : Phase 3 — synchronization primitives
+#   bthread_timer_smoke      : Phase 4 — timers / usleep
+#   bthread_stress           : Phase 5 — stress / mixed workload
 TESTS=(
     bthread_core_smoke
     bthread_mutex_cond_smoke

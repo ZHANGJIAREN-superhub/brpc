@@ -1,18 +1,27 @@
 #!/usr/bin/env bash
-# Linux 基线构建：用 g++ 在同一套源码/同一批测试上编一份原生程序，
-# 用于和 QNX（QEMU）上的结果做对比（Phase 5）。
+# Linux baseline build: compile the same sources and the same tests natively
+# with g++, for side-by-side comparison against the QNX (QEMU) results
+# (Phase 5).
 #
-# 与 QNX 构建的差异（只有这两类）：
-#   1. 平台实现文件：用上游的 platform_thread_linux.cc，不用 QNX 移植补丁
-#      butil_platform_thread_qnx.cpp（两者提供同名符号，不能同时编）。
-#   2. 编译器/运行环境：g++ + 本机 libc，而不是 q++ + QNX libc。
-# 其余源文件、垫片、编译选项与 QNX 完全一致，这样对比才有意义。
+# Differences vs. the QNX build (only these two):
+#   1. Platform implementation files: uses upstream platform_thread_linux.cc
+#      instead of the QNX port file butil_platform_thread_qnx.cpp (both
+#      provide the same symbols and cannot be compiled together).
+#   2. Compiler/runtime: g++ + host libc, instead of q++ + QNX libc.
+# Everything else — source files, shims, compile options — is identical to
+# the QNX build, so the comparison is meaningful.
 #
-# 用法: bash scripts/build_linux_baseline.sh
+# Usage: bash scripts/build_linux_baseline.sh
 set -euo pipefail
 
-ROOT=/mnt/d/task/brpc
+# Repo root = parent of this script's directory (works from any cwd).
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SRC="$ROOT/brpc-src/src"
+if [ ! -f "$SRC/bthread/bthread.cpp" ]; then
+    echo "ERROR: $ROOT/brpc-src not found or incomplete." >&2
+    echo "       Run: bash scripts/prepare_upstream.sh" >&2
+    exit 1
+fi
 DEPS="$ROOT/qnx-deps/include"
 BUILD="$ROOT/build-linux"
 OBJ="$BUILD/obj"
@@ -51,7 +60,7 @@ BUTIL_SRCS=(
     "$SRC/butil/location.cc"
     "$SRC/butil/hash.cc"
     "$SRC/butil/threading/platform_thread_posix.cc"
-    # Linux 特有的平台实现（提供 PlatformThread::SetName 等）
+    # Linux-specific platform implementation (provides PlatformThread::SetName etc.)
     "$SRC/butil/threading/platform_thread_linux.cc"
     "$SRC/butil/threading/simple_thread.cc"
     "$SRC/butil/threading/thread_id_name_manager.cc"
@@ -84,7 +93,7 @@ C_SRCS=(
     "$SRC/butil/third_party/superfasthash/superfasthash.c"
 )
 
-# 与 QNX 相同的移植补丁（除去平台线程实现）
+# The same port sources as QNX (minus the platform-thread implementation)
 PORT_SRCS=(
     "$ROOT/qnx-deps/src/bthread_qnx_shims.cpp"
     "$ROOT/qnx-deps/src/butil_misc_qnx.cpp"
@@ -95,7 +104,8 @@ CXXFLAGS=(-O2 -std=gnu++14 -g -DQNX_HAVE_BTHREAD_MUTEX -DNO_PTHREAD_MUTEX_HOOK
           -I "$DEPS" -I "$SRC")
 CFLAGS=(-O2 -std=gnu11 -g -I "$SRC")
 
-# 逐文件编译（避免同名 .o 覆盖，与 QNX 脚本同理）
+# Compile one file at a time (avoids same-name .o overwrites, same reasoning
+# as the QNX script)
 OBJS=()
 idx=0
 for f in "${BTHREAD_SRCS[@]}" "${BUTIL_SRCS[@]}" "${PORT_SRCS[@]}"; do
