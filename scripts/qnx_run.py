@@ -125,14 +125,18 @@ def send_lines(con, lines, per_line_delay=0.01):
             print("  [host] sent %d/%d lines" % (i + 1, total), flush=True)
 
 
-def make_fat_image(binary, img, name="CTX.BIN"):
-    """生成 32MB FAT16 超级软盘镜像（无分区表），把 binary 以 8.3 名放入根目录。"""
+def make_fat_image(files, img):
+    """生成 32MB FAT16 超级软盘镜像（无分区表）。
+
+    files: [(宿主路径, 盘上 8.3 文件名), ...]
+    """
     with open(img, "wb") as f:
         f.truncate(32 * 1024 * 1024)
     subprocess.run(["mkfs.vfat", "-F", "16", "-n", "QNXSHARE", img],
                    check=True, capture_output=True)
-    subprocess.run(["mcopy", "-o", "-i", img, binary, "::" + name],
-                   check=True, capture_output=True)
+    for path, name in files:
+        subprocess.run(["mcopy", "-o", "-i", img, path, "::" + name],
+                       check=True, capture_output=True)
 
 
 def upload_and_verify(con, binary, lines, tries=2):
@@ -192,7 +196,31 @@ def main():
     ap.add_argument("-s", "--smp", default="2")
     ap.add_argument("--session-log",
                     default=os.path.expanduser("~/qnx-session.log"))
+    # 录屏相关：--display 打开 QEMU 图形窗口（需要 WSLg / X11）；
+    #           --serial vc 把串口重定向到图形窗口内的文本控制台（手动演示用，
+    #           此时脚本不再能注入命令，进入"手动模式"）。
+    ap.add_argument("--display", choices=["none", "gtk", "sdl"], default="none")
+    ap.add_argument("--serial", choices=["socket", "vc"], default="socket")
+    ap.add_argument("--pause", type=float, default=0,
+                    help="登录后、运行程序前停顿的秒数，方便边讲边录")
+    ap.add_argument("--stage", action="append", default=[], metavar="NAME=PATH",
+                    help="额外放进共享 FAT 盘的程序（可重复），盘上文件名用 NAME。"
+                         "配合 --serial vc 可在同一个虚拟机里手动敲命令多次运行，"
+                         "例如 --stage DEMO=build-qnx/bthread_demo")
     args = ap.parse_args()
+
+    # 解析 --stage NAME=PATH
+    staged = []
+    for spec in args.stage:
+        if "=" not in spec:
+            print("--stage 需要 NAME=PATH 形式: %s" % spec, file=sys.stderr)
+            return 2
+        name, path = spec.split("=", 1)
+        path = os.path.abspath(os.path.expanduser(path))
+        if not os.path.exists(path):
+            print("--stage 文件不存在: %s" % path, file=sys.stderr)
+            return 2
+        staged.append((path, name.upper()))
 
     binary = None
     lines = []
@@ -204,29 +232,42 @@ def main():
         with open(binary, "rb") as f:
             payload = base64.b64encode(f.read()).decode()
         lines = [payload[i:i + 76] for i in range(0, len(payload), 76)]
-    elif not args.command:
-        print("需要 -b/--binary 或 -c/--command", file=sys.stderr)
+    elif not args.command and args.serial != "vc":
+        print("需要 -b/--binary 或 -c/--command（--serial vc 手动模式除外）",
+              file=sys.stderr)
         return 2
 
     if os.path.exists(SOCK):
         os.unlink(SOCK)
 
     fat_img = None
-    if binary and args.transport == "fat":
+    if (binary or staged) and args.transport == "fat":
         fat_img = "/tmp/qnx-share.img"
-        make_fat_image(binary, fat_img)
-        print("[host] FAT image ready: %s (%d bytes payload)"
-              % (fat_img, os.path.getsize(binary)), flush=True)
+        files = ([(binary, "CTX.BIN")] if binary else []) + staged
+        make_fat_image(files, fat_img)
+        print("[host] FAT image ready: %s（%d 个文件）"
+              % (fat_img, len(files)), flush=True)
+        for path, name in files:
+            print("[host]   %-10s <- %s (%d bytes)"
+                  % (name, path, os.path.getsize(path)), flush=True)
+
+    if args.display != "none" and not os.environ.get("DISPLAY"):
+        # WSLg 的 X socket 在 /tmp/.X11-unix/X0，直接指定即可弹窗
+        os.environ["DISPLAY"] = ":0"
 
     qemu_cmd = [
         "qemu-system-x86_64",
         "-m", args.memory, "-smp", args.smp,
         "-enable-kvm", "-cpu", "host",
-        "-display", "none",
-        "-serial", "unix:%s,server=on,wait=off" % SOCK,
+        "-display", args.display,
         "-drive", "file=%s,format=qcow2,if=ide" % args.image,
         "-no-reboot",
     ]
+    if args.serial == "vc":
+        # 串口输出渲染到 QEMU 窗口里的文本控制台（手动输入用）
+        qemu_cmd += ["-serial", "vc"]
+    else:
+        qemu_cmd += ["-serial", "unix:%s,server=on,wait=off" % SOCK]
     if args.hdb:
         qemu_cmd += ["-hdb", os.path.abspath(os.path.expanduser(args.hdb))]
     elif fat_img:
@@ -238,9 +279,46 @@ def main():
     sock = None
     con = None
     rc = 1
+
+    if args.serial == "vc":
+        print("[host] 手动模式：QEMU 窗口已打开，串口控制台显示在窗口内。", flush=True)
+        print("[host] 在窗口里输入 root 登录（密码也是 root）。", flush=True)
+        if staged:
+            print("[host] 这次虚拟机里已放入以下程序（在窗口里按顺序敲）:", flush=True)
+            print("    mount -tdos /dev/hd1 /mnt", flush=True)
+            print("    ls -l /mnt", flush=True)
+            for _, name in staged:
+                target = name.lower()
+                print("    cp /mnt/%s /tmp/%s; chmod +x /tmp/%s; /tmp/%s"
+                      % (name, target, target, target), flush=True)
+        print("[host] 关闭窗口或在此按 Ctrl+C 结束。", flush=True)
+        try:
+            proc.wait()
+        except KeyboardInterrupt:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        finally:
+            qlog.close()
+        return 0
+
     try:
         if not wait_socket(SOCK, proc):
             print("[host] qemu 未能创建串口 socket，见 /tmp/qemu-qnx.log", file=sys.stderr)
+            # 最常见原因：上一个 QEMU 还开着，qcow2 磁盘被它锁住，
+            # 新实例启动即退出。把 qemu 自己的报错打出来，省得去翻日志。
+            try:
+                with open("/tmp/qemu-qnx.log", "r", errors="replace") as f:
+                    tail = f.read()[-800:]
+                if tail.strip():
+                    print("[host] qemu 输出：\n%s" % tail.strip(), file=sys.stderr)
+                if 'write" lock' in tail or "write lock" in tail:
+                    print("[host] 提示：磁盘镜像被另一个 QEMU 占用，"
+                          "先执行 pkill -f qemu-system-x86_64 再重试", file=sys.stderr)
+            except OSError:
+                pass
             return 3
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.connect(SOCK)
@@ -275,10 +353,15 @@ def main():
             return 4
         print("[host] root shell ready", flush=True)
         time.sleep(1.0)  # 等残余启动日志输出完
+        if args.pause > 0:
+            print("[host] pause %.1fs（录屏讲解用）..." % args.pause, flush=True)
+            time.sleep(args.pause)
 
         run_cmd = args.command
         if binary:
-            run_cmd = "/tmp/ctx"
+            # 允许 -b 与 -c 同时使用：先把程序部署到 /tmp/ctx，再用 -c 指定的
+            # shell 命令运行它（例如后台跑 + 同时调 pidin 看内核线程表）。
+            run_cmd = args.command or "/tmp/ctx"
             used_fat = False
             if fat_img:
                 mark = con.size()

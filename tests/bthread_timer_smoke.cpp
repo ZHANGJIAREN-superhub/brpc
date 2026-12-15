@@ -79,7 +79,7 @@ static void test_usleep() {
     printf("       usleep: want=20ms actual=%lldms\n",
            (long long)(g_sleep_elapsed_us / 1000));
     report(g_sleep_elapsed_us >= 15000 && g_sleep_elapsed_us < 500000,
-           "usleep: 睡 20ms 不早于 15ms 返回");
+           "usleep: 20ms sleep wakes on target (>= 15ms)");
 }
 
 // ---------------------------------------------------------------------------
@@ -103,7 +103,7 @@ static void test_timer_add() {
     int rc = bthread_timer_add(&id, ts, on_timer,
                                reinterpret_cast<void*>(0x1234));
     if (rc != 0) {
-        report(false, "timer_add: 添加定时器");
+        report(false, "timer_add: schedule timer");
         return;
     }
     // 等待回调触发（最多 1 秒）
@@ -117,7 +117,7 @@ static void test_timer_add() {
     report(g_fire_count.load() == 1 &&
            g_fire_arg.load() == 0x1234 &&
            delay_us >= 20000 && delay_us < 500000,
-           "timer_add: 30ms 后回调被触发且参数正确");
+           "timer_add: 30ms callback fired once with exact argument");
 }
 
 // ---------------------------------------------------------------------------
@@ -130,7 +130,7 @@ static void test_timer_del() {
     bthread_timer_t id = 0;
     struct timespec ts = abstime_after_us(100000);   // 100ms 后
     if (bthread_timer_add(&id, ts, on_cancel_timer, nullptr) != 0) {
-        report(false, "timer_del: 添加定时器");
+        report(false, "timer_del: schedule timer");
         return;
     }
     const int del_rc = bthread_timer_del(id);
@@ -138,7 +138,7 @@ static void test_timer_del() {
     printf("       timer_del: del_rc=%d fired=%d\n",
            del_rc, g_cancel_fired.load());
     report(del_rc == 0 && g_cancel_fired.load() == 0,
-           "timer_del: 删除后不再触发");
+           "timer_del: cancelled timer never fires");
 }
 
 // ---------------------------------------------------------------------------
@@ -168,7 +168,7 @@ static void test_timer_order() {
            g_order[0], g_order[1], g_order[2]);
     report(g_order_idx.load() == 3 && g_order[0] == 1 && g_order[1] == 2 &&
            g_order[2] == 3,
-           "timer: 三个定时器按到期时间顺序触发");
+           "timer_order: 30ms/20ms/10ms timers fire in deadline order");
 }
 
 // ---------------------------------------------------------------------------
@@ -193,7 +193,7 @@ static void test_parallel_usleep() {
     printf("       parallel usleep: 4 x 20ms wall=%lldms\n",
            (long long)(elapsed_us / 1000));
     // 串行需要 ~80ms；并行要求明显小于 80ms
-    report(elapsed_us < 70000, "usleep: 4 个 bthread 并行睡眠（非串行）");
+    report(elapsed_us < 70000, "parallel_usleep: 4 x 20ms coroutines sleep concurrently");
 }
 
 // ---------------------------------------------------------------------------
@@ -211,7 +211,7 @@ static void test_zero_usleep() {
     bthread_join(tid, nullptr);
     const int64_t elapsed_us = now_us() - begin;
     printf("       usleep(0): wall=%lldus\n", (long long)elapsed_us);
-    report(elapsed_us < 20000, "usleep(0): 立即返回");
+    report(elapsed_us < 20000, "usleep(0): immediate return without blocking");
 }
 
 int main() {

@@ -91,7 +91,7 @@ static void test_many(int n) {
         }
     }
     delete[] tids;
-    report(ok && g_sum.load() == n, "many: N 个 bthread 并发累加");
+    report(ok && g_sum.load() == n, "many: concurrent atomic accumulation across N bthreads");
 }
 
 // ---------------------------------------------------------------------------
@@ -133,7 +133,7 @@ static void test_urgent() {
     // urgent 不保证"第一个"执行（取决于 worker 当前状态），但必须在全部任务
     // 完成前被调度；这里只校验它确实执行了且序号落在合法区间。
     const int pos = g_urgent_pos.load();
-    report(rc == 0 && pos >= 0, "urgent: start_urgent 被执行");
+    report(rc == 0 && pos >= 0, "urgent: bthread_start_urgent scheduled and executed");
 }
 
 // ---------------------------------------------------------------------------
@@ -170,7 +170,7 @@ static void test_multi_worker() {
     delete[] tids;
     const int seen = g_workers_seen.load();
     printf("       observed workers = %d\n", seen);
-    report(seen >= 2, "multi-worker: 任务分布在 >=2 个 worker 上");
+    report(seen >= 2, "multi-worker: tasks distributed across >= 2 workers");
 }
 
 // ---------------------------------------------------------------------------
@@ -220,7 +220,7 @@ static void test_nested() {
     // g_nested_ret==nullptr：与 brpc 在 Linux 上的语义一致
     report(g_nested_start_rc == 0 && g_nested_join_rc == 0 &&
            g_inner_after_exit.load() == 0 && g_nested_ret == nullptr && v == 11,
-           "nested: bthread 内创建/join 子 bthread + bthread_exit 终止");
+           "nested: child bthread spawn/join + bthread_exit unwind");
 }
 
 // ---------------------------------------------------------------------------
@@ -246,7 +246,7 @@ static void test_bulk() {
         }
         delete[] tids;
     }
-    report(ok, "bulk: 4000 次创建/join 无崩溃");
+    report(ok, "bulk: 4000 create+join cycles with clean stack recycling");
 }
 
 int main() {

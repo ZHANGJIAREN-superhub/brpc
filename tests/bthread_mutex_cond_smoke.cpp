@@ -99,7 +99,7 @@ static void test_mutual_exclusion() {
     }
     const long expect = (long)N * 5000;
     printf("       counter = %ld (expect %ld)\n", g_counter, expect);
-    report(g_counter == expect, "mutual-exclusion: 8 个 bthread 累加无丢失");
+    report(g_counter == expect, "mutual-exclusion: 8 bthreads x 5000 non-atomic increments zero loss");
     bthread_mutex_destroy(&g_mutex);
 }
 
@@ -140,7 +140,7 @@ static void test_trylock() {
 
     printf("       trylock: free_ok=%d busy_ok=%d\n",
            (int)free_trylock_ok, (int)busy_ok);
-    report(free_trylock_ok && busy_ok, "trylock: 空闲成功 / 占用返回 EBUSY");
+    report(free_trylock_ok && busy_ok, "trylock: free returns 0, contended returns EBUSY");
 }
 
 // ---------------------------------------------------------------------------
@@ -172,7 +172,7 @@ static void test_timedlock() {
     printf("       timedlock: rc=%d elapsed=%ldms\n", g_timedlock_rc, elapsed_ms);
     // 20ms 超时：允许一定调度误差，只要求"没有立即返回且确实超时"
     report(g_timedlock_rc == ETIMEDOUT && elapsed_ms >= 10,
-           "timedlock: 被占用时超时返回 ETIMEDOUT");
+           "timedlock: contended lock returns ETIMEDOUT after deadline");
 }
 
 // ---------------------------------------------------------------------------
@@ -223,7 +223,7 @@ static void test_cond_broadcast() {
     }
     printf("       cond: ready=%d woken=%d\n", ready, g_woken.load());
     report(ready == N && g_woken.load() == N,
-           "cond: 4 个消费者 wait 后被 broadcast 全部唤醒");
+           "cond: 4 waiting consumers woken by broadcast");
     bthread_cond_destroy(&g_cond);
     bthread_mutex_destroy(&g_cond_mutex);
 }
@@ -255,7 +255,7 @@ static void test_cond_timedwait() {
     printf("       cond timedwait: rc=%d elapsed=%ldms\n",
            g_cond_timeout_rc, elapsed_ms);
     report(g_cond_timeout_rc == ETIMEDOUT && elapsed_ms >= 10,
-           "cond: timedwait 无信号时超时返回 ETIMEDOUT");
+           "cond: timedwait returns ETIMEDOUT when unnotified");
     bthread_cond_destroy(&g_cond);
     bthread_mutex_destroy(&g_cond_mutex);
 }

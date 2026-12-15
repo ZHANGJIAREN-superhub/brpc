@@ -63,9 +63,9 @@ static void test_throughput() {
     }
     const int64_t elapsed = now_us() - begin;
     const double ops = elapsed > 0 ? (double)N * 1000000.0 / (double)elapsed : 0;
-    printf("       throughput: %d 次 create+join 用时 %lldms (%.0f ops/s)\n",
+    printf("       throughput: %d create+join in %lldms (%.0f ops/s)\n",
            N, (long long)(elapsed / 1000), ops);
-    report(rc == 0 && N == 100000, "A. 100000 次创建/join 无失败");
+    report(rc == 0 && N == 100000, "A. throughput: 100000 create+join with zero failures");
 }
 
 // ---------------------------------------------------------------------------
@@ -105,7 +105,7 @@ static void test_mixed() {
            g_mixed_done.load(), g_counter, expect,
            (long long)(elapsed / 1000));
     report(g_mixed_done.load() == N && g_counter == expect,
-           "B. 32 bthread 混合锁/睡眠/计算，计数无丢失");
+           "B. mixed: 32 bthreads contended lock+sleep+compute zero loss");
     bthread_mutex_destroy(&g_mutex);
 }
 
@@ -141,7 +141,7 @@ static void test_fanout() {
     }
     printf("       fanout: parents=%d children=%d\n",
            N, g_child_runs.load());
-    report(g_child_runs.load() == N * 4, "C. 100 父 × 4 子 扇出/扇入全部完成");
+    report(g_child_runs.load() == N * 4, "C. fanout: 100 parents x 4 children all joined cleanly");
 }
 
 // ---------------------------------------------------------------------------
@@ -204,7 +204,7 @@ static void test_timer_storm() {
     }
     printf("       timer storm: added=%d fired=%d dup=%d\n", added, fired, dup);
     report(added == N && fired == N && dup == 0,
-           "D. 500 个定时器全部恰好触发一次");
+           "D. timer storm: 500 concurrent timers fired once (dup=0)");
 }
 
 int main() {
