@@ -191,13 +191,13 @@ for f in "${C_SRCS[@]}"; do
     idx=$((idx + 1))
 done
 
-# 所有测试程序共用同一批 .o，只有 main 文件不同。
-#   bthread_core_smoke       : Phase 2 —— 调度核心
-#   bthread_mutex_cond_smoke : Phase 3 —— 同步原语
-#   bthread_timer_smoke      : Phase 4 —— 定时器 / usleep
-#   bthread_stress           : Phase 5 —— 压力/混合负载
-#   bthread_demo             : 录屏演示专用（万级协程 + 切换延迟 + 工作窃取分布）
-#   bthread_vs_pthread       : 同机对比 bthread vs 原生 pthread（吞吐/切换/万级并发）
+# All test binaries share the same .o set; only the main file differs.
+#   bthread_core_smoke       : Phase 2 — scheduler core
+#   bthread_mutex_cond_smoke : Phase 3 — synchronization primitives
+#   bthread_timer_smoke      : Phase 4 — timers / usleep
+#   bthread_stress           : Phase 5 — stress / mixed workload
+#   bthread_demo             : screen-recording demo (10k coroutines + switch latency + work stealing)
+#   bthread_vs_pthread       : same-host bthread vs native pthread (throughput / switch / 10k concurrency)
 TESTS=(
     bthread_core_smoke
     bthread_mutex_cond_smoke

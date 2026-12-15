@@ -123,6 +123,24 @@ SimuFutex (pthread mutex+cond, wakeup in userspace), while Linux takes real
 Follow-up method noted in the Chinese original (§8.4): `perf record -g` on
 the Linux side, `tracelogger` on the QNX side.
 
+**bthread vs native pthread — same-host comparison** (`tests/bthread_vs_pthread.cpp`,
+run inside one QNX process, QEMU 2 vCPU):
+
+| Metric | bthread | pthread | Conclusion |
+|--------|---------|---------|------------|
+| create+join throughput (10,000 ops) | 67,097 ops/s | 12,315 ops/s | **5.4× faster** |
+| raw user-space switch (`fcontext` asm) | **7 ns** | n/a (pthread always traps to kernel) | architectural win |
+| full yield / condvar sync | 13,767 ns | 2,672 ns | pthread faster — futex-emulation cost |
+| 10,000 concurrent creation (32 KB vs 64 KB stack) | 106 ms | 899 ms | **8.5× faster** |
+| thread stack reservation (`pidin mem` stack) | 1.75 M | **626 M** | M:N vs 1:1 |
+
+The **7 ns raw switch** is the architectural headline: a user-space stack swap
+needs no kernel trap, whereas every pthread context switch crosses into the
+kernel (the 2,672 ns condvar round-trip above is still ~380× slower than 7 ns).
+The full `bthread_yield` (13.8 µs) being slower than pthread condvar is the
+known cost of emulating `SYS_futex` with pthread condition variables — QNX has
+no native futex — not a scheduler-algorithm regression.
+
 Acceptance verdict: **core scheduling successfully ported to QNX x86_64;
 22 checks identical across platforms; milestone goal met.**
 
