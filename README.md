@@ -48,14 +48,13 @@ program (see Quick reproduction).
 │   ├── 03-porting-log.md              # Implementation: per-phase what/how/why + verification
 │   ├── 01-企划书.md / 02-执行资源配置手册.md / 03-移植实现记录.md
 │   │                                  #   Chinese originals (03 is the full detailed log)
-│   ├── patches/brpc-src-qnx-port.patch# Complete diff of the 11 upstream files
-│   └── reference/                     # Background reference material
-├── brpc-src/                          # NOT COMMITED — cloned locally by scripts/prepare_upstream.sh
+│   └── patches/brpc-src-qnx-port.patch  # Complete diff of the 11 upstream files
+├── brpc-src/                          # NOT COMMITTED — cloned locally by scripts/prepare_upstream.sh
 ├── qnx-deps/                          # Port-specific code (upstream stays untouched where possible)
 │   ├── include/                       #   Cross-platform shims: gflags / bvar / iobuf / config.h
 │   ├── include-qnx/                   #   QNX-only shims: sys/syscall.h
 │   └── src/                           #   QNX platform implementations missing upstream (4 .cpp)
-├── tests/                             # 5 self-contained test programs (no other brpc modules needed)
+├── tests/                             # 7 self-contained test programs (no other brpc modules needed)
 ├── scripts/                           # Build / deploy / run / regression scripts
 ├── cmake/toolchain-qnx-x86_64.cmake   # CMake toolchain file for the QNX cross toolchain
 ├── build-qnx/                         # NOT COMMITTED — QNX build artifacts and run logs (generated)
